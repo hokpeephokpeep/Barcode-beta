@@ -28,10 +28,10 @@
   - `postal.rs` — Australian Post, Japan Post, KIX, RM4SCC, USPS OneCode, USPS PLANET, USPS POSTNET.
   - `databar.rs` — GS1 DataBar (Omnidirectional, Truncated, Stacked, Stacked Omnidirectional, Limited, Expanded, Expanded Stacked).
   - `twod.rs` — QR Code (with optional center logo cutout & automatic EC Level H upgrade), Micro QR (M1–M4), Wi-Fi QR, vCard QR, EPC QR, Data Matrix, GS1 DataMatrix, Aztec, PDF417.
-- `src/render.rs` —
+- `src/render.rs` & `src/svg_logo.rs` —
   - `render_svg()`: groups artwork in `<g id="barcode-artwork">` containing `<rect id="barcode-background">`, `<g id="barcode-symbol">`, and optional `<g id="barcode-logo">` (loads external `assets/logos/<brand>.svg` first, falling back to `include_str!`).
-  - `render_png()`: Grayscale for Print K100/grayscale, sRGB/RGBA for Online RGB workflow.
-  - `render_pdf()` & `render_eps()`: Print CMYK (`0 0 0 1 k` + `/GSop` Overprint Fill, fill-only bars without strokes, opaque knockout panel drawn before overprint) vs Online RGB (`rg` / `setrgbcolor`, no overprint).
+  - `render_png()` / `rasterize_rgba()`: Grayscale for pure Print K100/grayscale, sRGB/RGBA for Online RGB workflow or when a colored center logo (`logo_box`) is active; rasterizes vector/gradient/raster center logos via `src/svg_logo.rs`.
+  - `render_pdf()` & `render_eps()`: Print CMYK (`0 0 0 1 k` + `/GSop` Overprint Fill, fill-only bars without strokes, opaque knockout panel drawn before overprint, and knockout `/GSko` / `false setoverprint` vector Bézier + gradient/raster center logo rendering via `src/svg_logo.rs`) vs Online RGB (`rg` / `setrgbcolor`, no overprint).
   - `inspect_export()`: produces `PrepressReport` with explicit format/contrast/transparent-background warnings.
 - `src/winfont.rs` — Native font engine using `ttf-parser` + `ab_glyph_rasterizer`: loads all 19 bundled `.ttf` fonts from `assets/fonts/` (embedding rounded ISO 1073-2 `OCR-B.ttf` and `ocra.ttf` via `include_bytes!`) with `GetFontData` (`FW_NORMAL`) fallback, normalizes native cap-height (`0.88 * font_size_mm`), preserves kerning/holes, and rasterizes sub-pixel anti-aliased outlines.
 - `src/screen_reader.rs` — On-screen barcode/QR & WinRT `Windows.Media.Ocr` reader (`--read`), selection/clipboard grabber (`--create-clipboard`), system tray & global hotkeys (`Alt+Shift+R`, `Alt+Shift+C`), and automatic window-switch detection (`wait_for_target_window_auto`) before dimming.

@@ -276,7 +276,9 @@ pub fn run_audit(cfg: &BarcodeConfig, format: &str) -> AuditReport {
             let pdf_str = String::from_utf8_lossy(&pdf_bytes);
             let has_k100 = pdf_str.contains("0.0000 0.0000 0.0000 1.0000 k");
             let has_gsop = pdf_str.contains("/GSop << /Type /ExtGState /OP true /op true /OPM 1 >>") && pdf_str.contains("/GSop gs");
-            let no_bar_stroke = !cfg.show_crop_marks && !pdf_str.contains(" K");
+            let has_logo = geom.logo_box.is_some() && !cfg.qr_logo.is_empty() && cfg.qr_logo != "none";
+            let no_bar_stroke = (!cfg.show_crop_marks && !has_logo && !pdf_str.contains(" K"))
+                || ((cfg.show_crop_marks || has_logo) && !pdf_str.contains("re S") && !pdf_str.contains("re B"));
             if cfg.k100_overprint {
                 f4.push(AuditFinding {
                     severity: if has_k100 && has_gsop { "INFO" } else { "CRITICAL" }.into(),

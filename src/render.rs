@@ -1,4 +1,8 @@
-use crate::models::{BarcodeConfig, BarcodeGeometry, PrepressReport};
+use crate::models::{BarcodeConfig, BarcodeGeometry, PrepressReport, RectMm};
+use crate::svg_logo::{
+    blit_raster_logo_rgba, decode_raster_image_file, parse_svg_logo_doc, rasterize_svg_logo_rgba,
+    render_raster_logo_eps, render_raster_logo_pdf, render_svg_logo_eps, render_svg_logo_pdf, ParsedSvgDoc,
+};
 use crate::winfont::{extract_text_outlines_mm_styled, rasterize_outlines_rgba, resolve_font_face, OutlineCmd};
 use std::fmt::Write as _;
 
@@ -258,6 +262,61 @@ fn load_brand_logo_raw(brand: &str) -> Option<String> {
         _ => None,
     }?;
     Some(embedded.to_string())
+}
+
+enum ResolvedExportLogo {
+    Svg(ParsedSvgDoc),
+    Raster { rgba: Vec<u8>, width: u32, height: u32 },
+}
+
+fn resolve_export_logo(
+    brand: &str,
+    b: &RectMm,
+) -> Option<(
+    (f64, f64, f64, f64, f64),
+    (f64, f64, f64, f64),
+    ResolvedExportLogo,
+)> {
+    if brand.is_empty() || brand == "none" {
+        return None;
+    }
+    let pad = (b.w * 0.12).min(b.h * 0.12);
+    let ix = b.x + pad;
+    let iy = b.y + pad;
+    let iw = (b.w - 2.0 * pad).max(0.5);
+    let ih = (b.h - 2.0 * pad).max(0.5);
+    let rx = (b.w * 0.18).max(0.4);
+    let badge_box = (b.x, b.y, b.w, b.h, rx);
+
+    if !brand.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        let path = std::path::Path::new(brand);
+        let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+        return match ext.as_str() {
+            "svg" => {
+                let raw = std::fs::read_to_string(path).ok()?;
+                let doc = parse_svg_logo_doc(&raw)?;
+                Some((badge_box, (ix, iy, iw, ih), ResolvedExportLogo::Svg(doc)))
+            }
+            "png" | "jpg" | "jpeg" => {
+                let (rgba, width, height) = decode_raster_image_file(path)?;
+                Some((
+                    badge_box,
+                    (ix, iy, iw, ih),
+                    ResolvedExportLogo::Raster { rgba, width, height },
+                ))
+            }
+            _ => None,
+        };
+    }
+
+    let raw = load_brand_logo_raw(brand)?;
+    let doc = parse_svg_logo_doc(&raw)?;
+    let (svg_w, svg_h) = if brand == "promptpay" && doc.vb_h > 0.0 && doc.vb_w > doc.vb_h {
+        (ih * (doc.vb_w / doc.vb_h), ih)
+    } else {
+        (iw, ih)
+    };
+    Some((badge_box, (ix, iy, svg_w, svg_h), ResolvedExportLogo::Svg(doc)))
 }
 
 fn load_brand_logo_svg(brand: &str) -> Option<(String, String, String)> {
@@ -569,6 +628,23 @@ pub fn rasterize_rgba(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> (Vec<u8>, 
         }
     }
 
+    if let Some(ref b) = geom.logo_box {
+        if let Some((badge_box, logo_box, resolved)) = resolve_export_logo(&cfg.qr_logo, b) {
+            match resolved {
+                ResolvedExportLogo::Svg(doc) => {
+                    rasterize_svg_logo_rgba(&mut rgba, pw, ph, px_per_mm, badge_box, logo_box, &doc);
+                }
+                ResolvedExportLogo::Raster {
+                    rgba: src,
+                    width,
+                    height,
+                } => {
+                    blit_raster_logo_rgba(&mut rgba, pw, ph, px_per_mm, badge_box, logo_box, &src, width, height);
+                }
+            }
+        }
+    }
+
     (rgba, pw, ph)
 }
 
@@ -578,8 +654,11 @@ pub fn render_png(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> Result<Vec<u8>
     let bg = parse_hex_color(&cfg.back_color, [255, 255, 255]);
     let fg_is_gray = fg[0] == fg[1] && fg[1] == fg[2];
     let bg_is_gray = bg[0] == bg[1] && bg[1] == bg[2];
-    // Online RGB workflow always exports RGB/RGBA; Print workflow uses Grayscale for K100/gray assets
+    let has_logo = geom.logo_box.is_some() && !cfg.qr_logo.is_empty() && cfg.qr_logo != "none";
+    // Online RGB workflow (or barcodes carrying a colored center logo) exports RGB/RGBA;
+    // Print workflow uses Grayscale for pure K100/gray assets.
     let use_grayscale = !is_online_workflow(cfg)
+        && !has_logo
         && (cfg.k100_overprint || (fg_is_gray && (cfg.transparent_bg || bg_is_gray)));
 
     let mut out = Vec::new();
@@ -695,10 +774,18 @@ pub fn render_eps(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> String {
     if !cfg.customer.trim().is_empty() {
         let _ = writeln!(eps, "%%For: ({})", ps_escape(cfg.customer.trim()));
     }
+    let resolved_logo = geom
+        .logo_box
+        .as_ref()
+        .and_then(|b| resolve_export_logo(&cfg.qr_logo, b));
     let _ = writeln!(eps, "%%BoundingBox: 0 0 {} {}", w_pt.ceil() as i32, h_pt.ceil() as i32);
     let _ = writeln!(eps, "%%HiResBoundingBox: 0.0000 0.0000 {:.4} {:.4}", w_pt, h_pt);
     if !online && cfg.k100_overprint {
-        let _ = writeln!(eps, "%%DocumentProcessColors: Black");
+        if resolved_logo.is_some() {
+            let _ = writeln!(eps, "%%DocumentProcessColors: Cyan Magenta Yellow Black");
+        } else {
+            let _ = writeln!(eps, "%%DocumentProcessColors: Black");
+        }
     }
     let _ = writeln!(eps, "%%EndComments");
 
@@ -746,6 +833,20 @@ pub fn render_eps(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> String {
         let x = b.x * mm_to_pt;
         let y = (geom.height_mm - b.y - b.h) * mm_to_pt;
         let _ = writeln!(eps, "{:.4} {:.4} {:.4} {:.4} rectfill", x, y, b.w * mm_to_pt, b.h * mm_to_pt);
+    }
+
+    if !geom.crop_marks.is_empty() {
+        let _ = writeln!(eps, "0.35 setlinewidth");
+        for &(x1, y1, x2, y2) in &geom.crop_marks {
+            let _ = writeln!(
+                eps,
+                "newpath {:.4} {:.4} moveto {:.4} {:.4} lineto stroke",
+                x1 * mm_to_pt,
+                (geom.height_mm - y1) * mm_to_pt,
+                x2 * mm_to_pt,
+                (geom.height_mm - y2) * mm_to_pt
+            );
+        }
     }
 
     for t in &geom.texts {
@@ -815,6 +916,27 @@ pub fn render_eps(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> String {
                 }
             }
             let _ = writeln!(eps, "fill");
+        }
+    }
+
+    if let Some((badge_box, logo_box, resolved)) = resolved_logo {
+        match resolved {
+            ResolvedExportLogo::Svg(doc) => {
+                render_svg_logo_eps(&mut eps, geom.height_mm, mm_to_pt, online, badge_box, logo_box, &doc);
+            }
+            ResolvedExportLogo::Raster { rgba, width, height } => {
+                render_raster_logo_eps(
+                    &mut eps,
+                    geom.height_mm,
+                    mm_to_pt,
+                    online,
+                    badge_box,
+                    logo_box,
+                    &rgba,
+                    width,
+                    height,
+                );
+            }
         }
     }
 
@@ -977,6 +1099,42 @@ pub fn render_pdf(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> Vec<u8> {
         }
     }
 
+    let resolved_logo = geom
+        .logo_box
+        .as_ref()
+        .and_then(|b| resolve_export_logo(&cfg.qr_logo, b));
+    let has_logo_ko = resolved_logo.is_some() && !online && cfg.k100_overprint;
+    if let Some((badge_box, logo_box, resolved)) = resolved_logo {
+        match resolved {
+            ResolvedExportLogo::Svg(doc) => {
+                render_svg_logo_pdf(
+                    &mut stream,
+                    geom.height_mm,
+                    mm_to_pt,
+                    online,
+                    has_logo_ko,
+                    badge_box,
+                    logo_box,
+                    &doc,
+                );
+            }
+            ResolvedExportLogo::Raster { rgba, width, height } => {
+                render_raster_logo_pdf(
+                    &mut stream,
+                    geom.height_mm,
+                    mm_to_pt,
+                    online,
+                    has_logo_ko,
+                    badge_box,
+                    logo_box,
+                    &rgba,
+                    width,
+                    height,
+                );
+            }
+        }
+    }
+
     // Assemble valid PDF 1.4 xref byte offsets
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -987,6 +1145,12 @@ pub fn render_pdf(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> Vec<u8> {
         buf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", id, body).as_bytes());
     };
 
+    let ext_gstate = if has_logo_ko {
+        "/GSop << /Type /ExtGState /OP true /op true /OPM 1 >> /GSko << /Type /ExtGState /OP false /op false /OPM 0 >>"
+    } else {
+        "/GSop << /Type /ExtGState /OP true /op true /OPM 1 >>"
+    };
+
     push_obj(&mut pdf, &mut offsets, 1, "<< /Type /Catalog /Pages 2 0 R >>");
     push_obj(&mut pdf, &mut offsets, 2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
     push_obj(
@@ -994,8 +1158,8 @@ pub fn render_pdf(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> Vec<u8> {
         &mut offsets,
         3,
         &format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.4} {:.4}] /Resources << /ExtGState << /GSop << /Type /ExtGState /OP true /op true /OPM 1 >> >> /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-            w_pt, h_pt
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.4} {:.4}] /Resources << /ExtGState << {} >> /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            w_pt, h_pt, ext_gstate
         ),
     );
     push_obj(
@@ -1228,6 +1392,72 @@ mod tests {
         let svg = render_svg(&geom, &cfg);
         assert!(svg.contains(r#"<g id="barcode-logo">"#));
         assert!(svg.to_ascii_lowercase().contains("#06c755"));
+    }
+
+    #[test]
+    fn qr_center_logo_renders_across_eps_pdf_and_png_for_all_brands() {
+        let mut cfg = BarcodeConfig::default();
+        cfg.symbology = "qr-code".into();
+        cfg.data = "https://line.me/ti/p/9ST-k_U2ak".into();
+        cfg.qr_logo = "line".into();
+        let geom = build_geometry(&cfg).unwrap();
+
+        // 1. Print CMYK EPS must contain knockout overprint reset, process colors header, and LINE green CMYK vector curves
+        let eps_cmyk = render_eps(&geom, &cfg);
+        assert!(eps_cmyk.contains("%%DocumentProcessColors: Cyan Magenta Yellow Black"));
+        assert!(eps_cmyk.contains("false setoverprint"));
+        assert!(eps_cmyk.contains("0.9698 0.0000 0.5729 0.2196 setcmykcolor"));
+        assert!(eps_cmyk.contains("curveto"));
+
+        // 2. Online RGB EPS must contain LINE green RGB
+        let mut cfg_rgb = cfg.clone();
+        cfg_rgb.output_workflow = "online".into();
+        let eps_rgb = render_eps(&geom, &cfg_rgb);
+        assert!(eps_rgb.contains("0.0235 0.7804 0.3333 setrgbcolor"));
+
+        // 3. Print CMYK PDF must contain /GSko knockout state and LINE green CMYK vector curves
+        let pdf_str = String::from_utf8_lossy(&render_pdf(&geom, &cfg)).into_owned();
+        assert!(pdf_str.contains("/GSko << /Type /ExtGState /OP false /op false /OPM 0 >>"));
+        assert!(pdf_str.contains("/GSko gs"));
+        assert!(pdf_str.contains("0.9698 0.0000 0.5729 0.2196 k"));
+
+        // 4. PNG must preserve RGB color (not grayscale) and render visible green pixels inside the center logo box
+        let (rgba, pw, ph) = rasterize_rgba(&geom, &cfg);
+        let b = geom.logo_box.as_ref().unwrap();
+        let px_per_mm = cfg.resolution_dpi / 25.4;
+        let x0 = ((b.x * px_per_mm) as u32).min(pw - 1);
+        let x1 = (((b.x + b.w) * px_per_mm) as u32).min(pw);
+        let y0 = ((b.y * px_per_mm) as u32).min(ph - 1);
+        let y1 = (((b.y + b.h) * px_per_mm) as u32).min(ph);
+        let mut green_pixels = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let idx = ((y * pw + x) * 4) as usize;
+                if rgba[idx + 1] > 150 && (rgba[idx + 1] as i32 - rgba[idx] as i32) > 80 {
+                    green_pixels += 1;
+                }
+            }
+        }
+        assert!(green_pixels > 50, "expected green LINE logo pixels in rasterized RGBA, got {}", green_pixels);
+        let png_bytes = render_png(&geom, &cfg).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png_bytes));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+
+        // 5. Verify all 18 bundled brand logos parse and render into EPS, PDF, and PNG without error
+        for (brand, raw_svg) in all_brand_logo_svgs() {
+            let doc = parse_svg_logo_doc(&raw_svg).unwrap_or_else(|| panic!("failed to parse {}.svg", brand));
+            assert!(!doc.shapes.is_empty(), "{}.svg produced 0 vector shapes", brand);
+            let mut c = cfg.clone();
+            c.qr_logo = brand.to_string();
+            let g = build_geometry(&c).unwrap();
+            let e = render_eps(&g, &c);
+            let p = render_pdf(&g, &c);
+            let png = render_png(&g, &c).unwrap();
+            assert!(e.contains("grestore"), "EPS missing logo group for {}", brand);
+            assert!(!p.is_empty(), "PDF empty for {}", brand);
+            assert!(!png.is_empty(), "PNG empty for {}", brand);
+        }
     }
 
     #[test]

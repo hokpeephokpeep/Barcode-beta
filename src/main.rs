@@ -7,6 +7,7 @@ mod lookup;
 mod models;
 mod render;
 mod screen_reader;
+mod svg_logo;
 mod winfont;
 
 use models::{all_symbologies, BarcodeConfig, RenderResponse, SavedPreset};
