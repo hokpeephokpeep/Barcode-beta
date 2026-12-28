@@ -6,6 +6,16 @@ A clean-room, ultra-lightweight, fast **Barcode & 2D Code Desktop Studio** writt
 
 ---
 
+## Screenshots
+
+### Main Gallery & Symbology Picker
+![Barcode Studio Main UI](assets/screenshots/main-ui.png)
+
+### Barcode & QR Code Editor
+![Barcode Studio Editor UI](assets/screenshots/editor-ui.png)
+
+---
+
 ## จุดเด่นภาษาไทย (Thai Overview)
 
 - **รองรับบาร์โค้ดมาตรฐานสากล 43 ชนิด:**
