@@ -12,7 +12,7 @@
 - **Stack**: Rust (`tao` 0.38 + `wry` 0.58 WebView2, `qrcode` 0.14, `datamatrix` 0.3, `rxing` 0.9, `rqrr` 0.11, `ttf-parser` 0.25, `ab_glyph_rasterizer` 0.1, `png` 0.17, `serde`, `rfd`, `arboard`, `windows` 0.62) + single-file HTML/CSS/JS frontend (`src/ui.html`) + native TrueType/OpenType outline & WinRT OCR modules (`src/winfont.rs`, `src/screen_reader.rs`).
 - **One-Step Build, Test & EXE Update**: Run `update.bat` in the repo root after any change (or on a fresh clone):
   0. Auto-compiles `.build-tools\dlltool-wrap.exe` and `.build-tools\gcc-lld-wrap.exe` from `scripts\*.rs` if missing
-  1. `cargo test` (**24 unit tests** across `encoders`, `lookup`, `render`, `audit`, `winfont`, and `screen_reader`; checks `!errorlevel! neq 0` to catch negative Windows crash codes)
+  1. `cargo test` (**25 unit tests** across `encoders`, `lookup`, `render`, `audit`, `winfont`, and `screen_reader`; checks `!errorlevel! neq 0` to catch negative Windows crash codes)
   2. `cargo build --release` (`build.rs` auto-provisions `WebView2Loader.dll` from Cargo cache and generates `.res` icon/version info in pure Rust when Windows SDK `rc.exe` is absent)
   3. Closes any running `bacode-studio.exe`
   4. Copies release binary and `WebView2Loader.dll` to `bacode-studio.exe` and `dist\`, and syncs `assets\logos\*.svg`, `assets\fonts\*.ttf`, and `context-menu.bat` to `dist\`
@@ -31,7 +31,7 @@
 - `src/render.rs` & `src/svg_logo.rs` —
   - `render_svg()`: groups artwork in `<g id="barcode-artwork">` containing `<rect id="barcode-background">`, `<g id="barcode-symbol">`, and optional `<g id="barcode-logo">` (loads external `assets/logos/<brand>.svg` first, falling back to `include_str!`).
   - `render_png()` / `rasterize_rgba()`: Grayscale for pure Print K100/grayscale, sRGB/RGBA for Online RGB workflow or when a colored center logo (`logo_box`) is active; rasterizes vector/gradient/raster center logos via `src/svg_logo.rs`.
-  - `render_pdf()` & `render_eps()`: Print CMYK (`0 0 0 1 k` + `/GSop` Overprint Fill, fill-only bars without strokes, opaque knockout panel drawn before overprint, and knockout `/GSko` / `false setoverprint` vector Bézier + gradient/raster center logo rendering via `src/svg_logo.rs`) vs Online RGB (`rg` / `setrgbcolor`, no overprint).
+  - `render_pdf()` & `render_eps()`: Print CMYK (`0 0 0 1 k` + `/GSop` Overprint Fill, fill-only bars without strokes, opaque knockout panel drawn before overprint, knockout `/GSko` / `false setoverprint` vector Bézier + gradient/raster center logo rendering, and Windows WCS/ICC `mscms.dll` `sRGB -> USWebCoatedSWOP / CoatedFOGRA39` `33x33x33` trilinear LUT conversion via `srgb_to_cmyk_icc()` in `src/svg_logo.rs`) vs Online RGB (`rg` / `setrgbcolor`, no overprint).
   - `inspect_export()`: produces `PrepressReport` with explicit format/contrast/transparent-background warnings.
 - `src/winfont.rs` — Native font engine using `ttf-parser` + `ab_glyph_rasterizer`: loads all 19 bundled `.ttf` fonts from `assets/fonts/` (embedding rounded ISO 1073-2 `OCR-B.ttf` and `ocra.ttf` via `include_bytes!`) with `GetFontData` (`FW_NORMAL`) fallback, normalizes native cap-height (`0.88 * font_size_mm`), preserves kerning/holes, and rasterizes sub-pixel anti-aliased outlines.
 - `src/screen_reader.rs` — On-screen barcode/QR & WinRT `Windows.Media.Ocr` reader (`--read`), selection/clipboard grabber (`--create-clipboard`), system tray & global hotkeys (`Alt+Shift+R`, `Alt+Shift+C`), and automatic window-switch detection (`wait_for_target_window_auto`) before dimming.

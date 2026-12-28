@@ -38,7 +38,8 @@ A clean-room, ultra-lightweight, fast **Barcode & 2D Code Desktop Studio** writt
   - **2D Codes:** `QR Code`, `Wi-Fi QR Code`, `QR Code with vCard`, `EPC QR Code (SEPA)`, `Data Matrix (ECC 200)`, `GS1 DataMatrix`, `Aztec Code`, `PDF-417`
   - **Postal:** `Australian Post`, `Royal Mail (RM4SCC)`, `KIX Code`, `USPS OneCode (Intelligent Mail)`, `USPS Planet`, `USPS Postnet`
 - **คุณภาพระดับงานโรงพิมพ์ (Prepress Ready):**
-  - **K100 Overprint + Grayscale PNG** เป็นค่าเริ่มต้น: ส่งออก **PDF/EPS** เป็นสีดำ `CMYK (0/0/0/100)` พร้อม Overprint และส่งออก **PNG** เป็นโหมด Grayscale
+  - **K100 Overprint + Grayscale PNG** เป็นค่าเริ่มต้น: ส่งออก **PDF/EPS** เป็นสีดำ `CMYK (0/0/0/100)` พร้อม Overprint และส่งออก **PNG** เป็นโหมด Grayscale (สลับเป็น RGB อัตโนมัติเมื่อมีโลโก้สีตรงกลาง)
+  - **โลโก้ QR แบบ Vector แท้ทุกฟอร์แมต + จัดการสี ICC Color Profile:** ส่งออกโลโก้ตรงกลางเป็นเส้นโค้งเวกเตอร์แท้ใน **SVG / PDF / EPS** (พร้อมสั่ง Knockout `false setoverprint` / `/GSko` เฉพาะส่วนโลโก้) และแปลงสี `sRGB → CMYK` ผ่าน **Windows Color System (`mscms.dll` + โปรไฟล์มาตรฐานโรงพิมพ์ `USWebCoatedSWOP.icc` / `CoatedFOGRA39.icc`)** ให้สีตรงกับ Adobe Illustrator ไม่เพี้ยนหม่น
   - **ความคมชัด 1:1 ระหว่าง Preview และ Export:** อ่านโครงร่างฟอนต์ TrueType/OpenType โดยตรงด้วย `ttf-parser` + `ab_glyph_rasterizer` (analytical sub-pixel coverage) พร้อมชุดฟอนต์มาตรฐาน **19 ฟอนต์** ใน `assets/fonts/` (รวม `OCR-B` โค้งมนตาม ISO 1073-2 และ `OCR-A`) ทำให้ตัวอักษรคมชัดไม่แตกไม่เบลอแม้บนเครื่องที่ไม่ได้ติดตั้งฟอนต์ไว้
   - **SVG / PDF 1.4 / EPS (`EPSF-3.0`) / PNG (`72–2400 DPI`):** หน่วยมิลลิเมตรแม่นยำ รองรับการชดเชยความหนาแท่ง (`Bar Width Adjustment`) และเส้นตัดขอบ (`Quiet Zones` & `Crop Marks`)
 - **เวิร์กโฟลว์รวดเร็ว:**
@@ -55,7 +56,8 @@ A clean-room, ultra-lightweight, fast **Barcode & 2D Code Desktop Studio** writt
 
 - **43 Symbologies Supported:** 1D Retail (`EAN-13`, `EAN-8`, `UPC-A`, `UPC-E`, `ISBN-13`, `NDC`), 1D Industrial (`Code-128`, `GS1-128`, `Code-39`, `Code-93`, `Codabar`, `I2of5`, `ITF-14`, `Pharmacode`, `BC412`), GS1 DataBar Family, 2D (`QR Code`, `Micro QR`, `Wi-Fi QR`, `vCard`, `EPC SEPA`, `Data Matrix`, `GS1 DataMatrix`, `Aztec`, `PDF-417`), and Postal codes.
 - **Prepress & Print-Ready Exports:**
-  - **K100 Overprint** (`CMYK 0 0 0 1` + Overprint in PDF/EPS) & **8-bit Grayscale PNG** by default
+  - **K100 Overprint** (`CMYK 0 0 0 1` + Overprint in PDF/EPS) & **8-bit Grayscale PNG** by default (automatically upgrading PNG to RGBA when colored center logos are active)
+  - **Vector QR Center Logos & ICC Color Management:** Exports all 18 bundled brand logos and custom `.svg`/`.png`/`.jpg` logos as native Bézier vector artwork in **EPS / PDF / SVG** (with `/GSko` / `false setoverprint` knockout) and converts `sRGB → CMYK` via **Windows WCS (`mscms.dll`) + `USWebCoatedSWOP.icc` / `CoatedFOGRA39.icc`** (`Relative Colorimetric + BPC` 3D LUT) matching Adobe Illustrator
   - **PNG** (`72`–`2400 DPI`) with embedded `pHYs` metadata and `ab_glyph_rasterizer` analytical sub-pixel TrueType/OpenType rendering (`ttf-parser`, 19 bundled fonts in `assets/fonts/` including rounded ISO 1073-2 `OCR-B` & `OCR-A`)
   - **SVG** millimeter-exact crisp vector, **PDF 1.4**, and **EPS (`EPSF-3.0`)**
   - **Bar Width Adjustment (BWR)** (`-0.20` to `+0.20 mm`), **Quiet Zones**, and **Corner Crop Marks**
