@@ -1,7 +1,8 @@
 use crate::models::{BarcodeConfig, BarcodeGeometry, PrepressReport, RectMm};
 use crate::svg_logo::{
     blit_raster_logo_rgba, decode_raster_image_file, parse_svg_logo_doc, rasterize_svg_logo_rgba,
-    render_raster_logo_eps, render_raster_logo_pdf, render_svg_logo_eps, render_svg_logo_pdf, ParsedSvgDoc,
+    render_raster_logo_eps, render_raster_logo_pdf, render_svg_logo_eps, render_svg_logo_pdf,
+    srgb_to_cmyk_icc, ParsedSvgDoc,
 };
 use crate::winfont::{extract_text_outlines_mm_styled, rasterize_outlines_rgba, resolve_font_face, OutlineCmd};
 use std::fmt::Write as _;
@@ -720,18 +721,11 @@ pub fn render_png(geom: &BarcodeGeometry, cfg: &BarcodeConfig) -> Result<Vec<u8>
 }
 
 fn rgb_to_cmyk(rgb: [u8; 3]) -> (f64, f64, f64, f64) {
+    // Preserve single-channel K-only grays/blacks on barcode bars & background panels to prevent multi-plate registration halos
     if rgb[0] == rgb[1] && rgb[1] == rgb[2] {
         return (0.0, 0.0, 0.0, 1.0 - (rgb[0] as f64 / 255.0));
     }
-    let r = rgb[0] as f64 / 255.0;
-    let g = rgb[1] as f64 / 255.0;
-    let b = rgb[2] as f64 / 255.0;
-    let k = 1.0 - r.max(g).max(b);
-    if k >= 1.0 - 1e-6 {
-        return (0.0, 0.0, 0.0, 1.0);
-    }
-    let denom = 1.0 - k;
-    ((1.0 - r - k) / denom, (1.0 - g - k) / denom, (1.0 - b - k) / denom, k)
+    srgb_to_cmyk_icc(rgb)
 }
 
 // ============================================================================
@@ -1402,11 +1396,18 @@ mod tests {
         cfg.qr_logo = "line".into();
         let geom = build_geometry(&cfg).unwrap();
 
-        // 1. Print CMYK EPS must contain knockout overprint reset, process colors header, and LINE green CMYK vector curves
+        // 1. Print CMYK EPS must use ICC-profiled CMYK for LINE green (#06C755 -> C~72-82%, M~0%, Y~86-100%, K~0%, not muddy C97/Y57/K22 teal!)
+        let (lc, lm, ly, lk) = srgb_to_cmyk_icc([0x06, 0xC7, 0x55]);
+        assert!(
+            ly > lc && lc > 0.65 && ly > 0.80 && lm < 0.05 && lk < 0.05,
+            "expected ICC vivid green CMYK (Y > C, K~0), got C={:.3} M={:.3} Y={:.3} K={:.3}",
+            lc, lm, ly, lk
+        );
+        let expected_line_cmyk = format!("{:.4} {:.4} {:.4} {:.4}", lc, lm, ly, lk);
         let eps_cmyk = render_eps(&geom, &cfg);
         assert!(eps_cmyk.contains("%%DocumentProcessColors: Cyan Magenta Yellow Black"));
         assert!(eps_cmyk.contains("false setoverprint"));
-        assert!(eps_cmyk.contains("0.9698 0.0000 0.5729 0.2196 setcmykcolor"));
+        assert!(eps_cmyk.contains(&format!("{} setcmykcolor", expected_line_cmyk)));
         assert!(eps_cmyk.contains("curveto"));
 
         // 2. Online RGB EPS must contain LINE green RGB
@@ -1415,11 +1416,11 @@ mod tests {
         let eps_rgb = render_eps(&geom, &cfg_rgb);
         assert!(eps_rgb.contains("0.0235 0.7804 0.3333 setrgbcolor"));
 
-        // 3. Print CMYK PDF must contain /GSko knockout state and LINE green CMYK vector curves
+        // 3. Print CMYK PDF must contain /GSko knockout state and ICC-profiled LINE green CMYK vector curves
         let pdf_str = String::from_utf8_lossy(&render_pdf(&geom, &cfg)).into_owned();
         assert!(pdf_str.contains("/GSko << /Type /ExtGState /OP false /op false /OPM 0 >>"));
         assert!(pdf_str.contains("/GSko gs"));
-        assert!(pdf_str.contains("0.9698 0.0000 0.5729 0.2196 k"));
+        assert!(pdf_str.contains(&format!("{} k", expected_line_cmyk)));
 
         // 4. PNG must preserve RGB color (not grayscale) and render visible green pixels inside the center logo box
         let (rgba, pw, ph) = rasterize_rgba(&geom, &cfg);

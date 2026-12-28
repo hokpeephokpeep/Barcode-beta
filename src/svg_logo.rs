@@ -1,7 +1,10 @@
 use crate::winfont::OutlineCmd;
 use ab_glyph_rasterizer::{Point as RasPoint, Rasterizer};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::os::windows::ffi::OsStrExt;
+use std::sync::OnceLock;
 
 const KAPPA: f64 = 0.5522847498307936;
 
@@ -1961,7 +1964,159 @@ pub fn blit_raster_logo_rgba(
     }
 }
 
-fn rgb_to_cmyk(rgb: [u8; 3]) -> (f64, f64, f64, f64) {
+const LUT_N: usize = 33;
+const LUT_TOTAL: usize = LUT_N * LUT_N * LUT_N;
+
+#[repr(C)]
+struct WcsProfile {
+    dw_type: u32,
+    p_profile_data: *const u16,
+    cb_data_size: u32,
+}
+
+#[link(name = "mscms", kind = "raw-dylib")]
+extern "system" {
+    fn OpenColorProfileW(
+        profile: *const WcsProfile,
+        desired_access: u32,
+        share_mode: u32,
+        creation_mode: u32,
+    ) -> isize;
+    fn CloseColorProfile(h: isize) -> i32;
+    fn CreateMultiProfileTransform(
+        profiles: *const isize,
+        n_profiles: u32,
+        intents: *const u32,
+        n_intents: u32,
+        flags: u32,
+        index_preferred_cmm: u32,
+    ) -> isize;
+    fn DeleteColorTransform(hxform: isize) -> i32;
+    fn TranslateBitmapBits(
+        hxform: isize,
+        p_src: *const u8,
+        bm_input: u32,
+        dw_width: u32,
+        dw_height: u32,
+        dw_input_stride: u32,
+        p_dest: *mut u8,
+        bm_output: u32,
+        dw_output_stride: u32,
+        pfn: usize,
+        ul_param: usize,
+    ) -> i32;
+}
+
+fn open_system_icc_profile(file_name: &str) -> isize {
+    let full = format!(r"C:\Windows\System32\spool\drivers\color\{}", file_name);
+    if !std::path::Path::new(&full).exists() {
+        return 0;
+    }
+    let wide: Vec<u16> = OsStr::new(&full).encode_wide().chain(std::iter::once(0)).collect();
+    let prof = WcsProfile {
+        dw_type: 1, // PROFILE_FILENAME
+        p_profile_data: wide.as_ptr(),
+        cb_data_size: (wide.len() * 2) as u32,
+    };
+    // PROFILE_READ = 1, FILE_SHARE_READ = 1, OPEN_EXISTING = 3
+    unsafe { OpenColorProfileW(&prof, 1, 1, 3) }
+}
+
+fn build_icc_cmyk_lut() -> Option<Vec<[f32; 4]>> {
+    let srgb = open_system_icc_profile("sRGB Color Space Profile.icm");
+    if srgb == 0 {
+        return None;
+    }
+    let mut cmyk = 0isize;
+    for candidate in [
+        "USWebCoatedSWOP.icc",
+        "CoatedFOGRA39.icc",
+        "JapanColor2001Coated.icc",
+        "CoatedGRACoL2006.icc",
+        "RSWOP.icm",
+    ] {
+        cmyk = open_system_icc_profile(candidate);
+        if cmyk != 0 {
+            break;
+        }
+    }
+    if cmyk == 0 {
+        unsafe {
+            CloseColorProfile(srgb);
+        }
+        return None;
+    }
+
+    // INTENT_RELATIVE_COLORIMETRIC (1) with BEST_MODE (0x0002) + Black Point Compensation (0x00020000)
+    // matches Adobe Illustrator's default sRGB -> CMYK color conversion.
+    let profs = [srgb, cmyk];
+    let intent: u32 = 1;
+    let flags: u32 = 0x0002 | 0x00020000;
+    let xform = unsafe { CreateMultiProfileTransform(profs.as_ptr(), 2, &intent, 1, flags, 0) };
+    if xform == 0 {
+        unsafe {
+            CloseColorProfile(cmyk);
+            CloseColorProfile(srgb);
+        }
+        return None;
+    }
+
+    let mut src_quads = vec![0u8; LUT_TOTAL * 4];
+    for ir in 0..LUT_N {
+        let r = ((ir * 255 + (LUT_N - 1) / 2) / (LUT_N - 1)) as u8;
+        for ig in 0..LUT_N {
+            let g = ((ig * 255 + (LUT_N - 1) / 2) / (LUT_N - 1)) as u8;
+            for ib in 0..LUT_N {
+                let b = ((ib * 255 + (LUT_N - 1) / 2) / (LUT_N - 1)) as u8;
+                let idx = ((ir * LUT_N + ig) * LUT_N + ib) * 4;
+                // BM_xRGBQUADS (0x0008) on little-endian x64 stores [B, G, R, 0]
+                src_quads[idx] = b;
+                src_quads[idx + 1] = g;
+                src_quads[idx + 2] = r;
+                src_quads[idx + 3] = 0;
+            }
+        }
+    }
+
+    let mut dst_quads = vec![0u8; LUT_TOTAL * 4];
+    let ok = unsafe {
+        TranslateBitmapBits(
+            xform,
+            src_quads.as_ptr(),
+            0x0008, // BM_xRGBQUADS
+            LUT_TOTAL as u32,
+            1,
+            (LUT_TOTAL * 4) as u32,
+            dst_quads.as_mut_ptr(),
+            0x0020, // BM_CMYKQUADS (little-endian DWORD 0xCCMMYYKK -> bytes [K, Y, M, C])
+            (LUT_TOTAL * 4) as u32,
+            0,
+            0,
+        )
+    };
+
+    unsafe {
+        DeleteColorTransform(xform);
+        CloseColorProfile(cmyk);
+        CloseColorProfile(srgb);
+    }
+
+    if ok == 0 {
+        return None;
+    }
+
+    let mut lut = Vec::with_capacity(LUT_TOTAL);
+    for q in dst_quads.chunks_exact(4) {
+        let c = q[3] as f32 / 255.0;
+        let m = q[2] as f32 / 255.0;
+        let y = q[1] as f32 / 255.0;
+        let k = q[0] as f32 / 255.0;
+        lut.push([c, m, y, k]);
+    }
+    Some(lut)
+}
+
+fn fallback_rgb_to_cmyk(rgb: [u8; 3]) -> (f64, f64, f64, f64) {
     if rgb[0] == rgb[1] && rgb[1] == rgb[2] {
         return (0.0, 0.0, 0.0, 1.0 - (rgb[0] as f64 / 255.0));
     }
@@ -1974,6 +2129,64 @@ fn rgb_to_cmyk(rgb: [u8; 3]) -> (f64, f64, f64, f64) {
     }
     let denom = 1.0 - k;
     ((1.0 - r - k) / denom, (1.0 - g - k) / denom, (1.0 - b - k) / denom, k)
+}
+
+/// Converts sRGB `[r, g, b]` to print CMYK `(c, m, y, k)` using Windows WCS/ICC Color Management
+/// (`sRGB` -> `USWebCoatedSWOP` / `CoatedFOGRA39` / `JapanColor2001Coated` / `RSWOP.icm`)
+/// via a cached `33x33x33` trilinear LUT so colors match Adobe Illustrator's CMYK conversion.
+pub fn srgb_to_cmyk_icc(rgb: [u8; 3]) -> (f64, f64, f64, f64) {
+    if rgb == [255, 255, 255] {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    static ICC_LUT: OnceLock<Option<Vec<[f32; 4]>>> = OnceLock::new();
+    let Some(lut) = ICC_LUT.get_or_init(build_icc_cmyk_lut).as_ref() else {
+        return fallback_rgb_to_cmyk(rgb);
+    };
+
+    let scale = (LUT_N - 1) as f64 / 255.0;
+    let rf = rgb[0] as f64 * scale;
+    let gf = rgb[1] as f64 * scale;
+    let bf = rgb[2] as f64 * scale;
+
+    let r0 = (rf.floor() as usize).min(LUT_N - 1);
+    let g0 = (gf.floor() as usize).min(LUT_N - 1);
+    let b0 = (bf.floor() as usize).min(LUT_N - 1);
+    let r1 = (r0 + 1).min(LUT_N - 1);
+    let g1 = (g0 + 1).min(LUT_N - 1);
+    let b1 = (b0 + 1).min(LUT_N - 1);
+
+    let dr = (rf - r0 as f64) as f32;
+    let dg = (gf - g0 as f64) as f32;
+    let db = (bf - b0 as f64) as f32;
+
+    let at = |ir: usize, ig: usize, ib: usize| -> [f32; 4] {
+        lut[(ir * LUT_N + ig) * LUT_N + ib]
+    };
+
+    let c000 = at(r0, g0, b0);
+    let c001 = at(r0, g0, b1);
+    let c010 = at(r0, g1, b0);
+    let c011 = at(r0, g1, b1);
+    let c100 = at(r1, g0, b0);
+    let c101 = at(r1, g0, b1);
+    let c110 = at(r1, g1, b0);
+    let c111 = at(r1, g1, b1);
+
+    let mut out = [0.0f64; 4];
+    for ch in 0..4 {
+        let c00 = c000[ch] * (1.0 - db) + c001[ch] * db;
+        let c01 = c010[ch] * (1.0 - db) + c011[ch] * db;
+        let c10 = c100[ch] * (1.0 - db) + c101[ch] * db;
+        let c11 = c110[ch] * (1.0 - db) + c111[ch] * db;
+        let c0 = c00 * (1.0 - dg) + c01 * dg;
+        let c1 = c10 * (1.0 - dg) + c11 * dg;
+        out[ch] = ((c0 * (1.0 - dr) + c1 * dr) as f64).clamp(0.0, 1.0);
+    }
+    (out[0], out[1], out[2], out[3])
+}
+
+fn rgb_to_cmyk(rgb: [u8; 3]) -> (f64, f64, f64, f64) {
+    srgb_to_cmyk_icc(rgb)
 }
 
 fn write_eps_color(eps: &mut String, rgb: [u8; 3], online: bool, stroke: bool) {
