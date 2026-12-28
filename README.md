@@ -8,11 +8,24 @@ A clean-room, ultra-lightweight, fast **Barcode & 2D Code Desktop Studio** writt
 
 ## Screenshots
 
-### Main Gallery & Symbology Picker
-![Barcode Studio Main UI](assets/screenshots/main-ui.png)
+### Main Gallery & 43 Symbologies
+| User Favorites & Reader | All 43 Symbologies |
+| :---: | :---: |
+| ![Main Gallery](assets/screenshots/main-ui.png) | ![All 43 Symbologies](assets/screenshots/all-symbologies.png) |
 
-### Barcode & QR Code Editor
-![Barcode Studio Editor UI](assets/screenshots/editor-ui.png)
+### Editor, Typography & Prepress Controls
+| Barcode & QR Editor (ECC, Logo, Hotfolder) | Custom Extra Labels & Create Outline |
+| :---: | :---: |
+| ![Barcode & QR Editor](assets/screenshots/editor-ui.png) | ![Custom Extra Labels & Typography](assets/screenshots/text-labels.png) |
+
+| Prepress Quiet Zones & Crop Marks | Batch Generator & Label Sheet |
+| :---: | :---: |
+| ![Prepress Quiet Zones & Crop Marks](assets/screenshots/prepress-marks.png) | ![Batch Barcode Generator](assets/screenshots/batch-mode.png) |
+
+### Theme & Language Settings
+<p align="center">
+  <img src="assets/screenshots/settings-panel.png" alt="Theme and Language Settings" width="760">
+</p>
 
 ---
 
