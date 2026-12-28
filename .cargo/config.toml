@@ -1,5 +1,9 @@
 [build]
 target = "x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+linker = ".build-tools/gcc-lld-wrap.exe"
 rustflags = [
-  "-C", "dlltool=g:/GitHub/Barcode-beta/.build-tools/dlltool-wrap.exe",
+  "-C", "link-self-contained=yes",
+  "-C", "dlltool=dlltool-wrap.exe",
 ]

@@ -229,6 +229,184 @@ fn write_multi_size_ico(svg_path: &Path, dest: &Path) {
     fs::write(dest, ico).expect("Failed to write app.ico");
 }
 
+fn append_res_record(buf: &mut Vec<u8>, res_type: u16, res_id: u16, mem_flags: u16, lang_id: u16, data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&32u32.to_le_bytes());
+    buf.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    buf.extend_from_slice(&res_type.to_le_bytes());
+    buf.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    buf.extend_from_slice(&res_id.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&mem_flags.to_le_bytes());
+    buf.extend_from_slice(&lang_id.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(data);
+    while buf.len() % 4 != 0 {
+        buf.push(0);
+    }
+}
+
+fn encode_ver_node(key: &str, value: &[u8], is_text: bool, val_len_field: u16, children: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u16.to_le_bytes()); // placeholder wLength
+    out.extend_from_slice(&val_len_field.to_le_bytes());
+    out.extend_from_slice(&(if is_text { 1u16 } else { 0u16 }).to_le_bytes());
+    for u in key.encode_utf16().chain(std::iter::once(0)) {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out.extend_from_slice(value);
+    for child in children {
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        out.extend_from_slice(child);
+    }
+    let total_len = out.len() as u16;
+    out[0..2].copy_from_slice(&total_len.to_le_bytes());
+    out
+}
+
+fn encode_ver_string(k: &str, v: &str) -> Vec<u8> {
+    let units: Vec<u16> = v.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut bytes = Vec::with_capacity(units.len() * 2);
+    for u in &units {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    encode_ver_node(k, &bytes, true, units.len() as u16, &[])
+}
+
+fn write_fallback_res(ico_path: &Path, res_path: &Path) -> bool {
+    let Ok(ico) = fs::read(ico_path) else { return false };
+    if ico.len() < 6 {
+        return false;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if ico.len() < 6 + count * 16 {
+        return false;
+    }
+
+    let mut res = Vec::new();
+    // 32-byte null resource header
+    append_res_record(&mut res, 0, 0, 0, 0, &[]);
+
+    let mut grp = Vec::with_capacity(6 + count * 14);
+    grp.extend_from_slice(&ico[0..6]);
+    for i in 0..count {
+        let e = 6 + i * 16;
+        let sz = u32::from_le_bytes([ico[e + 8], ico[e + 9], ico[e + 10], ico[e + 11]]) as usize;
+        let off = u32::from_le_bytes([ico[e + 12], ico[e + 13], ico[e + 14], ico[e + 15]]) as usize;
+        if off + sz > ico.len() {
+            return false;
+        }
+        let id = (i + 1) as u16;
+        append_res_record(&mut res, 3, id, 0x1010, 0x0409, &ico[off..off + sz]);
+        grp.extend_from_slice(&ico[e..e + 12]);
+        grp.extend_from_slice(&id.to_le_bytes());
+    }
+    append_res_record(&mut res, 14, 1, 0x1030, 0x0409, &grp);
+
+    let strings = vec![
+        encode_ver_string("CompanyName", "Barcode Studio"),
+        encode_ver_string("FileDescription", "Barcode Studio"),
+        encode_ver_string("FileVersion", "1.1.0"),
+        encode_ver_string("InternalName", "bacode-studio"),
+        encode_ver_string("OriginalFilename", "bacode-studio.exe"),
+        encode_ver_string("ProductName", "Barcode Studio"),
+        encode_ver_string("ProductVersion", "1.1.0"),
+    ];
+    let block_0409 = encode_ver_node("040904b0", &[], true, 0, &strings);
+    let sfi = encode_ver_node("StringFileInfo", &[], true, 0, &[block_0409]);
+    let trans = encode_ver_node("Translation", &[0x09, 0x04, 0xB0, 0x04], false, 4, &[]);
+    let vfi = encode_ver_node("VarFileInfo", &[], true, 0, &[trans]);
+
+    let mut fixed = Vec::with_capacity(52);
+    for word in [
+        0xFEEF04BDu32,
+        0x00010000,
+        0x00010001,
+        0x00000000,
+        0x00010001,
+        0x00000000,
+        0x0000003F,
+        0x00000000,
+        0x00040004,
+        0x00000001,
+        0x00000000,
+        0x00000000,
+        0x00000000,
+    ] {
+        fixed.extend_from_slice(&word.to_le_bytes());
+    }
+    let ver_info = encode_ver_node("VS_VERSION_INFO", &fixed, false, 52, &[sfi, vfi]);
+    append_res_record(&mut res, 16, 1, 0x0030, 0x0409, &ver_info);
+
+    fs::write(res_path, res).is_ok()
+}
+
+fn find_webview2_loader_dll() -> Option<PathBuf> {
+    let cargo_home = env::var("CARGO_HOME")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| env::var("USERPROFILE").ok().map(|p| PathBuf::from(p).join(".cargo")))?;
+    let reg_src = cargo_home.join("registry").join("src");
+    let entries = fs::read_dir(reg_src).ok()?;
+    for index_dir in entries.flatten() {
+        if let Ok(crates) = fs::read_dir(index_dir.path()) {
+            let mut matches: Vec<PathBuf> = crates
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with("webview2-com-sys-"))
+                        .unwrap_or(false)
+                })
+                .map(|p| p.join("x64").join("WebView2Loader.dll"))
+                .filter(|dll| dll.exists())
+                .collect();
+            matches.sort();
+            if let Some(best) = matches.pop() {
+                return Some(best);
+            }
+        }
+    }
+    None
+}
+
+fn ensure_webview2_loader_dll(manifest_dir: &Path, out_dir: &Path) {
+    let root_dll = manifest_dir.join("WebView2Loader.dll");
+    let src_dll = if root_dll.exists() {
+        Some(root_dll.clone())
+    } else {
+        let found = find_webview2_loader_dll();
+        if let Some(ref dll) = found {
+            let _ = fs::copy(dll, &root_dll);
+        }
+        found
+    };
+
+    if let Some(src) = src_dll {
+        let dist_dir = manifest_dir.join("dist");
+        if dist_dir.is_dir() {
+            let dist_dll = dist_dir.join("WebView2Loader.dll");
+            if !dist_dll.exists() {
+                let _ = fs::copy(&src, &dist_dll);
+            }
+        }
+        // Also place next to target/<triple>/<profile>/ binaries for `cargo run` / `cargo test`
+        if let Some(profile_dir) = out_dir.ancestors().nth(3) {
+            let profile_dll = profile_dir.join("WebView2Loader.dll");
+            if !profile_dll.exists() {
+                let _ = fs::copy(&src, &profile_dll);
+            }
+        }
+    }
+}
+
 fn find_rc_exe() -> Option<PathBuf> {
     let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
     if let Ok(entries) = fs::read_dir(kits) {
@@ -260,6 +438,8 @@ fn main() {
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+
+    ensure_webview2_loader_dll(&manifest_dir, &out_dir);
 
     let svg_path = manifest_dir.join("assets").join("app.svg");
     let ico_path = manifest_dir.join("assets").join("app.ico");
@@ -297,17 +477,21 @@ END
     fs::write(&rc_path, rc_content).expect("Failed to write app.rc");
 
     let cvtres = Path::new(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\cvtres.exe");
-    if let (Some(rc_exe), true) = (find_rc_exe(), cvtres.exists()) {
+    if cvtres.exists() {
         let res_path = out_dir.join("app.res");
         let obj_path = out_dir.join("app_res.o");
 
-        let rc_ok = Command::new(rc_exe)
-            .args(["/nologo", "/fo"])
-            .arg(&res_path)
-            .arg(&rc_path)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let rc_ok = if let Some(rc_exe) = find_rc_exe() {
+            Command::new(rc_exe)
+                .args(["/nologo", "/fo"])
+                .arg(&res_path)
+                .arg(&rc_path)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        } else {
+            write_fallback_res(&ico_path, &res_path)
+        };
 
         if rc_ok {
             let cvt_ok = Command::new(cvtres)

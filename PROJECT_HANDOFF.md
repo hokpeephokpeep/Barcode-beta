@@ -1,16 +1,21 @@
 # Bacode Studio — Project Handoff & Architecture Summary
 
-> Purpose: Quick-start context for a new chat session in `G:\GitHub\Barcode-beta` so it does not need to re-read the entire codebase.
+> Purpose: Quick-start context for a new chat session or fresh machine clone so it does not need to re-read the entire codebase.
 
 ## 1. Repository & Build Workflow
-- **Local Workspace**: `G:\GitHub\Barcode-beta`
 - **GitHub Remote**: `https://github.com/hokpeephokpeep/Barcode-beta.git` (`main`)
+- **Toolchain (`rust-toolchain.toml`)**: `stable-x86_64-pc-windows-gnu` with `components = ["llvm-tools"]` (no Visual Studio C++ Build Tools or Windows 10 SDK required).
+- **Portable GNU/LLD Linker Setup (`.cargo/config.toml` + `scripts/`)**:
+  - Uses relative paths (`.build-tools/gcc-lld-wrap.exe` and `.build-tools/dlltool-wrap.exe`) so the repo builds cleanly on any drive/folder.
+  - `scripts/dlltool-wrap.rs` wraps `llvm-ar.exe` (invoked as `llvm-dlltool.exe`) and strips GNU `as` flags (`-f`, `--temp-prefix`).
+  - `scripts/gcc-lld-wrap.rs` translates GCC driver / `@response_file` arguments to `rust-lld.exe -flavor gnu`, avoiding GNU BFD `ld` 2.44's bug where multiple `raw-dylib` short-import archives (`windows 0.62` + `windows-sys 0.61`) leave orphaned IAT entries and crash with `0xc0000005` (`STATUS_ACCESS_VIOLATION` / DEP violation).
 - **Stack**: Rust (`tao` 0.38 + `wry` 0.58 WebView2, `qrcode` 0.14, `datamatrix` 0.3, `rxing` 0.9, `rqrr` 0.11, `ttf-parser` 0.25, `ab_glyph_rasterizer` 0.1, `png` 0.17, `serde`, `rfd`, `arboard`, `windows` 0.62) + single-file HTML/CSS/JS frontend (`src/ui.html`) + native TrueType/OpenType outline & WinRT OCR modules (`src/winfont.rs`, `src/screen_reader.rs`).
-- **One-Step Build, Test & EXE Update**: Run `update.bat` in the repo root after any change:
-  1. `cargo test` (currently **19 unit tests** across `encoders`, `render`, `audit`, `winfont`, and `screen_reader`)
-  2. `cargo build --release`
+- **One-Step Build, Test & EXE Update**: Run `update.bat` in the repo root after any change (or on a fresh clone):
+  0. Auto-compiles `.build-tools\dlltool-wrap.exe` and `.build-tools\gcc-lld-wrap.exe` from `scripts\*.rs` if missing
+  1. `cargo test` (**24 unit tests** across `encoders`, `lookup`, `render`, `audit`, `winfont`, and `screen_reader`; checks `!errorlevel! neq 0` to catch negative Windows crash codes)
+  2. `cargo build --release` (`build.rs` auto-provisions `WebView2Loader.dll` from Cargo cache and generates `.res` icon/version info in pure Rust when Windows SDK `rc.exe` is absent)
   3. Closes any running `bacode-studio.exe`
-  4. Copies release binary to `bacode-studio.exe` and `dist\bacode-studio.exe`, and syncs `assets\logos\*.svg`, `assets\fonts\*.ttf`, and `context-menu.bat` to `dist\`
+  4. Copies release binary and `WebView2Loader.dll` to `bacode-studio.exe` and `dist\`, and syncs `assets\logos\*.svg`, `assets\fonts\*.ttf`, and `context-menu.bat` to `dist\`
   5. Runs `.\bacode-studio.exe --self-test` (verifies all **43 symbologies**, SVG/PNG/PDF/EPS exporters, and the **9-Role Audit** with 0 blocking findings)
 
 ## 2. File Map

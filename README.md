@@ -83,9 +83,21 @@ A clean-room, ultra-lightweight, fast **Barcode & 2D Code Desktop Studio** writt
 
 ## การคอมไพล์จากซอร์สโค้ด (Build from Source)
 
+รองรับการบิลด์บนเครื่อง Windows ใหม่ได้ทันทีโดย **ไม่ต้องติดตั้ง Visual Studio C++ Build Tools หรือ Windows 10 SDK**:
+
+1. ติดตั้ง **Rust (`stable-x86_64-pc-windows-gnu`)** ผ่าน [rustup.rs](https://rustup.rs/) (ไฟล์ `rust-toolchain.toml` จะดึงคอมโพเนนต์ `llvm-tools` ให้อัตโนมัติ)
+2. รันสคริปต์บิลด์และแพ็กเกจแบบขั้นตอนเดียว:
+
 ```powershell
-cargo build --release
+.\update.bat
 ```
+
+สคริปต์ `update.bat` และ `build.rs` จะจัดการขั้นตอนต่อไปนี้ให้อัตโนมัติ:
+- คอมไพล์ตัวช่วยลิงก์แบบพกพา (`scripts/dlltool-wrap.rs` และ `scripts/gcc-lld-wrap.rs` สำหรับใช้ `rust-lld` + `llvm-dlltool` ป้องกันอาการแครช `0xc0000005` จากตาราง Short-Import ของ GNU `ld`)
+- ฝังไอคอนหลายขนาด (`16–256px`) และข้อมูล `VersionInfo` ลงใน `.exe` (มีระบบสร้าง `.res` สำรองในตัวแม้ไม่มี `rc.exe`)
+- คัดลอก `WebView2Loader.dll` (x64) จากแคชของ Cargo มาวางคู่กับ `bacode-studio.exe` และโฟลเดอร์ `dist\`
+- รันชุดทดสอบ `cargo test` และ `.\bacode-studio.exe --self-test` เพื่อยืนยันความถูกต้องก่อนใช้งาน
+- ติดตั้งเมนูคลิกขวา Windows ได้ด้วย `.\context-menu.bat add`
 
 ---
 
